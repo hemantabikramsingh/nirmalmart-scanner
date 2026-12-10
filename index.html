@@ -58,6 +58,10 @@
       <div id="zoomBox" class="hidden">🔍 <input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></div>
     </div>
     <div class="row">
+      <!-- Telegram's own built-in camera scanner (native, not a web page) -->
+      <button id="tgScan" class="btn hidden" type="button" style="flex:1;background:#2ecc71;color:#000">📱 Telegram scanner</button>
+    </div>
+    <div class="row">
       <!-- Full-resolution photo from the phone's own camera app: sharpest image, best for hard barcodes -->
       <label class="btn" style="flex:1;text-align:center;background:#f5c518;color:#000">
         📸 Scan bhayena? Photo khichnus
@@ -197,6 +201,26 @@ $("photo").addEventListener("change", async e => {
     setStatus("Photo kholna sakiyena: " + err, "err");
   } finally { e.target.value = ""; if (!sent) setTimeout(resumeCamera, 300); }
 });
+
+// ---------- Telegram's own scanner (opened by Telegram itself, outside this web page) ----------
+if (tg && tg.showScanQrPopup && (!tg.isVersionAtLeast || tg.isVersionAtLeast("6.4"))) {
+  const b = $("tgScan");
+  b.classList.remove("hidden");
+  b.onclick = () => {
+    stopCamera();                         // free the camera for Telegram's scanner
+    let got = false;
+    tg.showScanQrPopup({ text: "Barcode wa QR code camera agadi rakhnus" }, data => {
+      if (!data || got) return false;
+      got = true;
+      setTimeout(() => send(data), 150);  // close the popup first, then send to the bot
+      return true;                        // true = close Telegram's scanner
+    });
+    tg.onEvent("scanQrPopupClosed", function onClosed() {
+      tg.offEvent("scanQrPopupClosed", onClosed);
+      if (!got && !sent) setTimeout(resumeCamera, 300);   // cancelled: back to the normal scanner
+    });
+  };
+}
 
 function accept(text, format) {
   // Must be read the same way twice within 2 seconds (3 times for short 8-digit codes) before it counts.

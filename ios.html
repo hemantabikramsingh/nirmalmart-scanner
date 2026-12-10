@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="ne">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apple Scanner</title>
+<style>
+  body { margin: 0; font-family: -apple-system, system-ui, sans-serif; background: #111; color: #fff;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; text-align: center; padding: 20px; }
+  a.btn { display: block; width: 100%; max-width: 420px; margin: 18px 0; padding: 22px; border-radius: 16px;
+    background: #2ecc71; color: #000; font-size: 22px; font-weight: 800; text-decoration: none; }
+  p { font-size: 17px; opacity: .85; max-width: 420px; }
+</style>
+</head>
+<body>
+  <h2>🍏 Apple Scanner</h2>
+  <!-- Runs the iPhone shortcut named exactly "Stock Scan" (see IPHONE-SCANNER.md). -->
+  <a class="btn" id="go" href="shortcuts://run-shortcut?name=Stock%20Scan">📷 Scanner kholnus</a>
+  <p>Khulena bhane mathi ko hariyo button thichnus. "Open in Shortcuts?" sodhe <b>Open</b> thichnus.</p>
+<script>
+  // Try to open the shortcut straight away; the button above is the fallback (iPhone may need one tap).
+  setTimeout(function () { location.href = document.getElementById("go").href; }, 150);
+</script>
+</body>
+</html>

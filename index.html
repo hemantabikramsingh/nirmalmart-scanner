@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="ne">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Barcode Scan</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: var(--tg-theme-bg-color, #111); color: var(--tg-theme-text-color, #fff);
+    display: flex; flex-direction: column; min-height: 100vh;
+  }
+  h1 { font-size: 22px; text-align: center; margin: 16px 12px 8px; }
+  #hint { text-align: center; font-size: 17px; margin: 0 16px 12px; opacity: .85; }
+  #reader { width: 100%; max-width: 520px; margin: 0 auto; border-radius: 12px; overflow: hidden; }
+  #reader video { object-fit: cover; }
+  #status { text-align: center; font-size: 20px; font-weight: 600; min-height: 32px; margin: 14px 12px; }
+  .ok { color: #2ecc71; } .err { color: #ff6b6b; }
+  form { display: flex; gap: 8px; max-width: 520px; width: 100%; margin: 8px auto 24px; padding: 0 16px; }
+  input {
+    flex: 1; font-size: 20px; padding: 12px; border-radius: 10px; border: 1px solid #888;
+    background: var(--tg-theme-secondary-bg-color, #222); color: inherit;
+  }
+  button {
+    font-size: 18px; padding: 12px 16px; border: 0; border-radius: 10px; font-weight: 600;
+    background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff);
+  }
+  #manualLabel { text-align: center; font-size: 15px; opacity: .7; margin-top: auto; }
+</style>
+</head>
+<body>
+  <h1>📷 Barcode Scan</h1>
+  <p id="hint">Saman ko barcode camera agadi rakhnus</p>
+  <div id="reader"></div>
+  <div id="status"></div>
+  <p id="manualLabel">Scan bhayena bhane number aafai lekhnus:</p>
+  <form id="manual">
+    <input id="code" inputmode="numeric" autocomplete="off" placeholder="Barcode number">
+    <button type="submit">Herne</button>
+  </form>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); }
+const statusEl = document.getElementById("status");
+let scanner, sent = false, last = null, lastCount = 0;
+
+function setStatus(text, cls) { statusEl.textContent = text; statusEl.className = cls || ""; }
+
+function send(code) {
+  code = String(code).trim();
+  if (!code || sent) return;
+  sent = true;
+  if (navigator.vibrate) navigator.vibrate(150);
+  if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred("success");
+  setStatus("✅ " + code, "ok");
+  const finish = () => {
+    if (tg && tg.sendData) tg.sendData(code);   // the bot replies with the stock; this page closes itself
+    else setStatus("✅ " + code + "  (Telegram bhitra kholnus)", "ok");
+  };
+  if (scanner) scanner.stop().then(finish, finish); else finish();
+}
+
+function onScan(text) {
+  // Accept a code only after it is read the same way twice in a row (avoids misreads).
+  if (text === last) lastCount++; else { last = text; lastCount = 1; }
+  if (lastCount >= 2) send(text);
+}
+
+document.getElementById("manual").addEventListener("submit", e => {
+  e.preventDefault();
+  send(document.getElementById("code").value.replace(/\s+/g, ""));
+});
+
+function start() {
+  if (!window.Html5Qrcode) { setStatus("Scanner load bhayena. Internet check garnus.", "err"); return; }
+  const F = Html5QrcodeSupportedFormats;
+  scanner = new Html5Qrcode("reader", {
+    formatsToSupport: [F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.CODE_128, F.CODE_39, F.ITF, F.QR_CODE],
+    experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+    verbose: false,
+  });
+  scanner.start(
+    { facingMode: "environment" },
+    { fps: 12, qrbox: (w, h) => ({ width: Math.floor(w * 0.85), height: Math.floor(Math.min(h, w) * 0.45) }) },
+    onScan,
+    () => {}
+  ).then(() => setStatus("Khojdai cha…"))
+   .catch(err => setStatus("Camera khulena. Telegram lai camera ko permission dinus. (" + err + ")", "err"));
+}
+start();
+</script>
+</body>
+</html>

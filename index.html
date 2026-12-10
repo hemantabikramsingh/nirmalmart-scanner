@@ -54,7 +54,15 @@
   <div id="controls">
     <div class="row">
       <button id="torch" class="btn hidden" type="button">🔦 Light</button>
+      <button id="switchCam" class="btn hidden" type="button">🔄 Camera</button>
       <div id="zoomBox" class="hidden">🔍 <input id="zoom" type="range" min="1" max="1" step="0.1" value="1"></div>
+    </div>
+    <div class="row">
+      <!-- Full-resolution photo from the phone's own camera app: sharpest image, best for hard barcodes -->
+      <label class="btn" style="flex:1;text-align:center;background:#f5c518;color:#000">
+        📸 Scan bhayena? Photo khichnus
+        <input id="photo" type="file" accept="image/*" capture="environment" class="hidden">
+      </label>
     </div>
     <form id="manual" class="row">
       <input id="code" inputmode="numeric" autocomplete="off" placeholder="Wa barcode number lekhnus">
@@ -102,43 +110,101 @@ function send(code) {
 $("manual").addEventListener("submit", e => { e.preventDefault(); send($("code").value); });
 
 // ---------- barcode decoding ----------
-const FORMATS = ["EAN-13", "EAN-8", "UPC-A", "UPC-E", "Code128", "Code39", "ITF"];
-const OPTS = { formats: FORMATS, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 1 };
-const hasChecksum = f => /EAN|UPC|Code128/.test(f);   // these carry a check digit, so one good read is enough
+// UPC-E is left out on purpose: part of a normal 13-digit barcode can be misread as a (wrong) UPC-E.
+const FORMATS = ["EAN-13", "EAN-8", "UPC-A", "Code128", "Code39", "ITF"];
+const OPTS = { formats: FORMATS, tryHarder: true, tryRotate: true, tryInvert: false, tryDownscale: true, maxNumberOfSymbols: 4 };
+const isShort = f => /EAN[-_]?8/i.test(f || "");   // an 8-digit code can hide inside part of a longer barcode
+// Pick the best code from one frame: longer barcodes win over short ones.
+const best = list => list.filter(x => x.isValid && x.text).sort((a, b) => isShort(a.format) - isShort(b.format))[0];
 const work = document.createElement("canvas"), wctx = work.getContext("2d", { willReadFrequently: true });
 let nativeDetector = null;
 
 // Each frame tries a different variant: plain, extra contrast (blur/glare), tilted ±18° (crooked or curved).
+// full: whole camera picture instead of the area around the box; max: largest size checked (bigger = small barcodes).
 const VARIANTS = [
   { filter: "none", rot: 0 }, { filter: "grayscale(1) contrast(1.8)", rot: 0 },
-  { filter: "none", rot: 18 }, { filter: "none", rot: -18 }, { filter: "grayscale(1) contrast(1.8)", rot: 18 },
+  { filter: "none", rot: 18 }, { filter: "none", rot: 0, max: 1920 }, { filter: "none", rot: -18 },
+  { filter: "grayscale(1) contrast(1.8)", rot: 18, full: true }, { filter: "none", rot: 0, full: true },
+  { filter: "grayscale(1) contrast(2.4) brightness(1.1)", rot: -18 },
 ];
 
-function grab(v) {
-  // Crop the area around the guide box (with margin), at good resolution.
-  const vw = video.videoWidth, vh = video.videoHeight;
-  if (!vw || !vh) return null;
-  const sx = vw * 0.02, sw = vw * 0.96, sh = Math.min(vh, sw * 0.62), sy = (vh - sh) / 2;
-  const scale = Math.min(1, 1280 / sw);
+function drawVariant(source, sw0, sh0, v) {
+  // Crop the area around the guide box (with margin), or take the whole picture.
+  let sx = 0, sy = 0, sw = sw0, sh = sh0;
+  if (!v.full) { sx = sw0 * 0.02; sw = sw0 * 0.96; sh = Math.min(sh0, sw * 0.62); sy = (sh0 - sh) / 2; }
+  const scale = Math.min(1, (v.max || 1280) / Math.max(sw, sh));
   work.width = Math.round(sw * scale); work.height = Math.round(sh * scale);
   wctx.setTransform(1, 0, 0, 1, 0, 0);
   wctx.filter = v.filter;
   if (v.rot) {
     wctx.translate(work.width / 2, work.height / 2); wctx.rotate(v.rot * Math.PI / 180);
-    wctx.drawImage(video, sx, sy, sw, sh, -work.width / 2, -work.height / 2, work.width, work.height);
+    wctx.drawImage(source, sx, sy, sw, sh, -work.width / 2, -work.height / 2, work.width, work.height);
   } else {
-    wctx.drawImage(video, sx, sy, sw, sh, 0, 0, work.width, work.height);
+    wctx.drawImage(source, sx, sy, sw, sh, 0, 0, work.width, work.height);
   }
   wctx.filter = "none";
   return wctx.getImageData(0, 0, work.width, work.height);
 }
 
+function grab(v) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  return vw && vh ? drawVariant(video, vw, vh, v) : null;
+}
+
+// ---------- photo mode: the phone's own camera app takes a sharp, full-resolution picture ----------
+// Release the live camera first (some phones allow only one camera user), and resume it afterwards.
+let photoPending = false;
+function resumeCamera() {
+  if (sent || track) return;
+  const id = backCams[camIndex] ? backCams[camIndex].id : null;
+  openCamera(id).then(() => setStatus("Khojdai cha…")).catch(() => {});
+}
+$("photo").addEventListener("click", () => {
+  photoPending = true; stopCamera();
+  // If the person cancels the camera app, no "change" event comes: resume when the page is back.
+  const back = () => { setTimeout(() => { if (photoPending) { photoPending = false; resumeCamera(); } }, 1500);
+                       window.removeEventListener("focus", back); };
+  window.addEventListener("focus", back);
+});
+$("photo").addEventListener("change", async e => {
+  photoPending = false;
+  const file = e.target.files && e.target.files[0];
+  if (!file || sent) return;
+  setStatus("Photo padhdai cha…");
+  try {
+    const bmp = await createImageBitmap(file);
+    const tries = [
+      { filter: "none", rot: 0, full: true, max: 2400 }, { filter: "grayscale(1) contrast(1.8)", rot: 0, full: true, max: 2400 },
+      { filter: "none", rot: 15, full: true, max: 2000 }, { filter: "none", rot: -15, full: true, max: 2000 },
+      { filter: "none", rot: 0, full: true, max: 3600 }, { filter: "grayscale(1) contrast(2.4)", rot: 30, full: true, max: 2000 },
+      { filter: "grayscale(1) contrast(2.4)", rot: -30, full: true, max: 2000 },
+    ];
+    // Try every preparation and keep the answer most of them agree on (long barcodes before short ones).
+    const votes = new Map();
+    const vote = (text, format) => { const k = text + "|" + (isShort(format) ? "s" : "l"); votes.set(k, (votes.get(k) || 0) + 1); };
+    if (nativeDetector) {
+      const g = best((await nativeDetector.detect(bmp).catch(() => [])).map(x => ({ text: x.rawValue, format: x.format, isValid: true })));
+      if (g) vote(g.text, g.format);
+    }
+    for (const v of tries) {
+      const g = best(await ZXingWASM.readBarcodes(drawVariant(bmp, bmp.width, bmp.height, v), { ...OPTS, tryDenoise: true }));
+      if (g) vote(g.text, g.format);
+    }
+    const ranked = [...votes.entries()].sort((a, b) => (a[0].endsWith("|s") - b[0].endsWith("|s")) || b[1] - a[1]);
+    if (ranked.length && (!ranked[0][0].endsWith("|s") || ranked[0][1] >= 2)) return send(ranked[0][0].split("|")[0]);
+    setStatus("Photo bata barcode padhna sakiyena. Barcode matra dekhine gari najik bata feri khichnus.", "err");
+  } catch (err) {
+    setStatus("Photo kholna sakiyena: " + err, "err");
+  } finally { e.target.value = ""; if (!sent) setTimeout(resumeCamera, 300); }
+});
+
 function accept(text, format) {
+  // Must be read the same way twice within 2 seconds (3 times for short 8-digit codes) before it counts.
   const now = Date.now();
   for (const [k, v] of seen) if (now - v.first > 2000) seen.delete(k);
   const s = seen.get(text) || { count: 0, first: now };
   s.count++; seen.set(text, s);
-  if (hasChecksum(format) || s.count >= 2) send(text);
+  if (s.count >= (isShort(format) ? 3 : 2)) send(text);
 }
 
 async function tick() {
@@ -148,14 +214,14 @@ async function tick() {
     try {
       // Phones with a built-in barcode reader (many Android phones) get it on alternate frames.
       if (nativeDetector && frame % 2 === 0) {
-        const r = await nativeDetector.detect(video);
-        if (r.length) accept(r[0].rawValue, (r[0].format || "").toUpperCase().replace("_", "-"));
+        const r = (await nativeDetector.detect(video)).map(x => ({ text: x.rawValue, format: x.format, isValid: true }));
+        const g = best(r);
+        if (g) accept(g.text, g.format);
       } else if (window.ZXingWASM) {
         const v = VARIANTS[frame % VARIANTS.length];
         const img = grab(v);
         if (img) {
-          const r = await ZXingWASM.readBarcodes(img, OPTS);
-          const good = r.find(x => x.isValid && x.text);
+          const good = best(await ZXingWASM.readBarcodes(img, OPTS));
           if (good) accept(good.text, good.format);
         }
       }
@@ -184,34 +250,77 @@ async function setupControls() {
     z.oninput = () => track.applyConstraints({ advanced: [{ zoom: Number(z.value) }] }).catch(() => {});
   }
   // tap the picture to re-focus
-  video.addEventListener("click", async () => {
+  video.onclick = async () => {
     try {
       if ((caps.focusMode || []).includes("single-shot")) await track.applyConstraints({ advanced: [{ focusMode: "single-shot" }] });
-      if ((caps.focusMode || []).includes("continuous")) setTimeout(() => track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {}), 800);
+      if ((caps.focusMode || []).includes("continuous")) setTimeout(() => track && track.applyConstraints({ advanced: [{ focusMode: "continuous" }] }).catch(() => {}), 800);
     } catch (e) {}
-  });
+  };
+}
+
+// Phones with several back lenses often hand out the ultra-wide one first, which cannot focus up close
+// (barcode stays blurry). Pick the main lens; the 🔄 button cycles through the others.
+let backCams = [], camIndex = 0;
+
+function rankCamera(label) {
+  const l = (label || "").toLowerCase();
+  if (/front|user|selfie|facing front/.test(l)) return -1;
+  let s = 0;
+  if (/back|rear|environment|facing back/.test(l)) s += 10;
+  if (/ultra|wide|0\.5|macro|depth|tele|zoom/.test(l)) s -= 5;    // not the main lens
+  if (/camera2 0|camera 0\b|^back camera$/.test(l)) s += 5;        // Android main lens / iPhone main lens
+  return s;
+}
+
+async function openCamera(deviceId) {
+  stopCamera();
+  const video_c = deviceId
+    ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    : { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } };
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: video_c });
+  video.srcObject = stream; track = stream.getVideoTracks()[0];
+  await video.play();
+  await setupControls();
+}
+
+async function chooseBackCameras() {
+  try {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "videoinput");
+    backCams = devs.map(d => ({ id: d.deviceId, score: rankCamera(d.label) }))
+                   .filter(d => d.score >= 0).sort((a, b) => b.score - a.score);
+  } catch (e) { backCams = []; }
+  if (backCams.length > 1) {
+    const b = $("switchCam"); b.classList.remove("hidden");
+    b.onclick = async () => {
+      camIndex = (camIndex + 1) % backCams.length;
+      setStatus("Arko camera…");
+      try { await openCamera(backCams[camIndex].id); setStatus("Khojdai cha…"); } catch (e) { setStatus("Yo camera khulena", "err"); }
+    };
+  }
 }
 
 async function start() {
   if ("BarcodeDetector" in window) {
     try {
       const sup = await BarcodeDetector.getSupportedFormats();
-      const want = ["ean_13", "ean_8", "upc_a", "upc_e", "code_128", "code_39", "itf"].filter(f => sup.includes(f));
+      const want = ["ean_13", "ean_8", "upc_a", "code_128", "code_39", "itf"].filter(f => sup.includes(f));
       if (want.length) nativeDetector = new BarcodeDetector({ formats: want });
     } catch (e) {}
   }
   if (window.ZXingWASM) ZXingWASM.prepareZXingModule({ fireImmediately: true }).catch(() => {});
   if (!window.ZXingWASM && !nativeDetector) { setStatus("Scanner load bhayena. Internet check garnus.", "err"); return; }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: {
-      facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
-    video.srcObject = stream; track = stream.getVideoTracks()[0];
-    await video.play();
-    await setupControls();
+    await openCamera(null);                 // first open: asks permission (labels are hidden before that)
+    await chooseBackCameras();
+    const current = track && track.getSettings ? track.getSettings().deviceId : null;
+    if (backCams.length && backCams[0].id !== current) {
+      try { await openCamera(backCams[0].id); } catch (e) { await openCamera(null); }   // switch to the main lens
+    }
+    camIndex = Math.max(0, backCams.findIndex(c => c.id === (track.getSettings ? track.getSettings().deviceId : "")));
     setStatus("Khojdai cha…");
     tick();
   } catch (err) {
-    setStatus("Camera khulena. Telegram lai camera ko permission dinus, wa tala number lekhnus.", "err");
+    setStatus("Camera khulena. Telegram lai camera ko permission dinus, wa tala 📸 Photo thichnus.", "err");
     $("laser").classList.add("hidden");
   }
 }

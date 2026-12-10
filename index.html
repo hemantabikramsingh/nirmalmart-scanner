@@ -62,7 +62,10 @@ function send(code) {
     if (tg && tg.sendData) tg.sendData(code);   // the bot replies with the stock; this page closes itself
     else setStatus("✅ " + code + "  (Telegram bhitra kholnus)", "ok");
   };
-  if (scanner) scanner.stop().then(finish, finish); else finish();
+  // Stop the camera first if it is running; if it never started (no permission), just send.
+  let stopping = null;
+  try { if (scanner && scanner.isScanning) stopping = scanner.stop(); } catch (e) { stopping = null; }
+  if (stopping) stopping.then(finish, finish); else finish();
 }
 
 function onScan(text) {
